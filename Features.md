@@ -30,9 +30,27 @@ heard of.
 The IPv4 option chain is deliberately not walked. Walking an attacker-controlled option list is
 the loop the verifier refuses, and options are refused wholesale instead.
 
-**Cost:** 546 instructions per packet, the largest single item in the pipeline and the one that
-was optimised hardest — inlining the parsers took the whole path from 243 ns to 70 ns, and
-removing a 60-byte zeroing memset that was 15.8 % of all cycles took most of that.
+**Cost:** the largest single item in the pipeline, and the one that has been optimised hardest —
+inlining the parsers took the whole path from 243 ns to 70 ns, and removing a 60-byte zeroing
+memset that was 15.8 % of all cycles took most of that.
+
+The last campaign on it, on 30 August 2026, took the **whole program from 1 480.2 instructions a
+packet to 1 402.3**, and every step of it was a deletion or a simpler shape rather than a cleverer
+one:
+
+- **A fast path for untagged IPv4 was deleted, and that was worth −49.** It saved 27 instructions
+  inside the parse and cost 76 outside it, on the packet that was its own best case. It had been
+  a win when it was written and became a loss as the program around it grew.
+- **Headers are read at constant offsets from a bounded pointer, not copied out of it** — −19.
+  There is no forty-byte load on this target, so `[u8; N]` by value becomes forty one-byte loads
+  and forty bytes do not fit in ten registers.
+- **The parsed view shrank from 56 bytes to 40** — −9 — by handing the two packet pointers to the
+  one stage that reads them instead of carrying them through all seven.
+
+The thread through all three is the same and it is the most transferable thing here: **ten
+registers are the constraint**. The entry point holds the view live across seven stage calls, so
+code a packet never executes still costs it. Carrying the IPv6 walker — which an IPv4 packet runs
+none of — costs that packet 212 instructions. See [Measurement method](Measurement-method).
 
 ---
 
@@ -48,7 +66,7 @@ Echo and everything else are counted and pass unless their bits are set:
 
 ---
 
-## Stage 3 — the source list — enforced, but empty
+## Stage 3 — the source list — enforced, and populated by `--config`
 
 Two structures behind one stage, consulted in precedence order.
 
@@ -65,10 +83,27 @@ pointer the verifier materialises, so this stage adds **zero helper calls** to t
 They replaced an `LPM_TRIE` walk that cost 116 ns at one entry and **414 ns at one million**, for
 198 MiB of kernel memory; these cost the same at one entry as at ten million, for 20 MiB fixed.
 
-**The trie survives** for what the tables cannot hold: IPv6, and the exact keys the detection loop
-writes with a per-entry deadline. The split is by lifetime, not by address family — operator
-blocklists are large, static and rebuilt whole; detection entries are few, short-lived and expire
-on their own.
+**The trie survives** for what the tables cannot hold. A flat slot is eight bytes — a key, a
+verdict, a probe length and a fingerprint — with no room for a scope, a deadline or a counter
+index. So an IPv4 `deny` with no scope and no `ttl_secs` goes flat and everything else stays in
+the trie: scoped rules, rules that expire, IPv6, and the exact keys the detection loop writes.
+
+The split is by what a rule *needs*, and it lands where it does because that is the shape a
+blocklist has — a large list of sources to refuse, permanently, whatever they are talking to.
+Detection entries are the opposite: few, short-lived and expiring on their own.
+
+**Which half holds a rule is never written in the file**, and one rule constrains the choice for
+correctness rather than taste. The flat tables are read first, so a `/24` deny placed there would
+answer before a `/32` allow in the trie is consulted — precedence by specificity, inverted, on
+exactly the pair of rules an operator writes because they expect the longer to win. A prefix
+therefore goes flat only when nothing longer inside it stays behind, decided against the whole
+configuration and the built-in bogon table before any rule is placed.
+
+Two consequences worth carrying to a dashboard. **Both halves bump the same counters**, so the
+number is right whichever table answered — what a flat hit cannot give you is attribution to one
+line of your file. And **a flat rule costs no kernel memory that scales**: no slot of the unified
+list and none of the counter map, so a million-address blocklist costs the fixed 20 MiB and
+nothing per entry.
 
 Counters: `lpm_allow_exit`, `lpm_drop_hit`, `lpm_scope_miss`, `lpm_expired`, `bogon_refused`.
 
@@ -133,7 +168,7 @@ being folded into the map-lookup total.
 
 ---
 
-## Stage 6 — signatures — counted, not enforced
+## Stage 6 — signatures — counted always, enforced when armed
 
 Ten vectors, matched on the parsed view with no additional packet access.
 
@@ -161,9 +196,18 @@ bytes where the whole catalogue is 7 572.
 A signature match is a **candidate**, never a ground for a refusal on its own. It can raise the
 ladder to rung 1 or 2, and no further.
 
+`enforce_signatures` — in the file's `[settings]` or as `--policy enforce-signatures` — is what
+lets the stage act on its own match. Off by default, and the default is the point: a catalogue
+nobody has watched run against their own traffic is a list of false positives waiting to be
+found by an outage. Run it counting first, read `signature_amp_*` for a busy hour, then arm it.
+
+The vectors a configuration does not name are **removed from the program before it is JITed**
+rather than skipped at run time — the verifier reads the selection out of `.rodata` and folds
+the branch away. A shorter catalogue is a smaller and, on this target, a faster object.
+
 ---
 
-## Stage 7 — leaky buckets — counted, not enforced
+## Stage 7 — leaky buckets — counted always, enforced when armed
 
 1 024 buckets, each on a 64-byte cache line of its own, indexed by a keyed multiply-shift hash of
 the source address. The key is drawn from `/dev/urandom` at every load, so two sources that
@@ -185,6 +229,11 @@ Counters: `bucket_over_budget`, `bucket_marked`.
 
 Like signatures, bucket pressure is a **candidate**. Two sources necessarily share a bucket — that
 is the pigeonhole principle, not a hashing weakness — so a full bucket names no one.
+
+`enforce_buckets` is what lets the stage refuse its own excess, and it deserves reading twice
+before you set it. Arming the bank lets a bucket a legitimate source shares with an attacker
+refuse both. The bank is a good detector and a blunt enforcer, and that asymmetry is the reason
+the ladder confirms a candidate with an exact key before it writes a refusal of its own.
 
 ---
 

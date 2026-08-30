@@ -26,10 +26,12 @@ Seven stages in the kernel, one agent in userspace. The kernel decides nothing i
 from the packet in front of it; anything needing history, aggregation or policy happens in the
 agent and comes back as a map write.
 
-**Today it is an instrument, not yet a mitigation.** It drops malformed and impossible packets,
-counts everything else through thirty-four named counters, and reports. Signature matching,
-rate limiting and reverse-path checking are measured but not enforced, and the detection ladder
-cannot yet reach a rung that refuses. [Status](Status) has the detail and the reason for each.
+**Today it enforces what you tell it to and nothing it decided on its own.** It drops malformed
+and impossible packets unconditionally, refuses the sources a configuration names, and arms the
+amplification catalogue and the leaky buckets when you ask it to. What it cannot yet do is find
+an attacker for you: the detection ladder tops out at the rung below its first refusal, and the
+reverse-path check counts without enforcing. [Status](Status) has the detail and the reason for
+each.
 
 ## Two rules the design is built on
 

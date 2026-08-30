@@ -81,7 +81,7 @@ Never publish an absolute taken from a single alignment.
 
 ---
 
-## Four habits worth stealing
+## Six habits worth stealing
 
 **A ceiling is asserted against the compiled object.** JITed bytes, helper call counts, division
 counts and instructions per packet are all checked by tests that read the program the kernel would
@@ -102,6 +102,27 @@ says so.
 **A refused measurement is reported, not dropped.** Runs where `xdp:xdp_exception` was nonzero were
 discarded rather than annotated, and the index says that out loud. A number whose exclusions are
 invisible is a number chosen after the fact.
+
+**A sum test detects cost that was added and is blind to cost that was moved.** This one was
+learned by publishing a wrong figure and withdrawing it. Cutting a stage in two and measuring
+each half is a branch inserted into the program: work whose result is dead on the cut path can
+be sunk below it by the optimiser and charged to the next half. Checking that the halves add up
+to the whole does not catch that, because **sinking conserves the total**. The split reported
+210 instructions of "reading" and 333 of "checking"; static attribution of the same object says
+the checks are fifteen instructions. The 333 was reading, deferred to its point of use.
+
+The correction is not a better test but a second instrument. `measure-stage-cost.sh` measures
+what a packet **executes** and is right between stages; `attribute-instructions.py` reads the
+compiled object and measures what is **present**, and is right inside one. Neither answers the
+other's question, and a figure that needs both is a figure nobody has yet.
+
+**A negative result is written down where the next person will look for it.** Four levers were
+tried in one afternoon and none worked: `opt-level = "s"` does not build, because `bpf-linker`
+refuses `-Os` outright; `#[optimize(size)]` on the cold path produces a byte-identical object;
+`gotox` is in the 7.0 kernel and absent from LLVM 21, so the jump-table backend is blocked on a
+compiler and not a kernel; and a per-CPU array is still refused `BPF_F_MMAPABLE` on 7.0. Each of
+those is now a comment in the file somebody would edit to try it. An afternoon spent twice is
+the cheapest kind of waste to prevent and the easiest to forget to.
 
 ---
 
@@ -126,3 +147,12 @@ invisible is a number chosen after the fact.
 - **Anything on bare metal.** Every figure here is from a KVM guest on virtio-net. The one number
   that is known to differ dramatically — the attach tax — is a virtio property and is labelled as
   one.
+- **Instructions per packet on any kernel but 6.8.** There is no other machine in this lab that
+  may be measured. The build VM runs 7.0 and is neither idle nor pinned: its sweep reported 2 431
+  instructions a packet for a program the same kernel timed at the same nanoseconds as 6.8, so
+  the counter and not the program is what differed. No file in `bench/results/` records it and no
+  claim rests on it.
+
+  What *is* comparable across kernels needs no PMU — the verifier's and the JIT's own output —
+  and says a newer kernel buys this program nothing: 8 898 bytes JITed and 15 240 translated on
+  6.8, against 8 909 and 15 256 on 7.0.
